@@ -1,5 +1,5 @@
 import
-  std / [os, oids, options],
+  std / [os, oids, options, strutils],
   norm / model,
   norm / pragmas,
   norm / sqlite
@@ -14,7 +14,7 @@ type
   Chat* {.tableName: "chats".} = ref object of Model
     chatId* {.unique.}: int64
     enabled*: bool
-    percentage*: int
+    percentage*: float64
 
     premium*: bool
     banned*: bool
@@ -53,6 +53,50 @@ template inTransaction(conn: DbConn, query: string) =
   conn.transaction:
     discard conn.tryExec(sql(query))
 
+proc migrateFractionalPercentages(conn: DbConn) =
+  let percentageType = conn.getValue(
+    string,
+    sql"SELECT type FROM pragma_table_info('chats') WHERE name = 'percentage'",
+  )
+  if percentageType.isNone or percentageType.get.toUpperAscii in ["FLOAT", "REAL", "DOUBLE"]:
+    return
+
+  conn.exec(sql"PRAGMA foreign_keys = OFF")
+  try:
+    conn.transaction:
+      conn.exec(sql"""
+        CREATE TABLE "chats_fractional"(
+          chatId INTEGER NOT NULL UNIQUE,
+          enabled INTEGER NOT NULL,
+          percentage FLOAT NOT NULL,
+          premium INTEGER NOT NULL,
+          banned INTEGER NOT NULL,
+          blockLinks INTEGER NOT NULL,
+          blockUsernames INTEGER NOT NULL,
+          keepSfw INTEGER NOT NULL,
+          markovDisabled INTEGER NOT NULL,
+          quotesDisabled INTEGER NOT NULL,
+          pollsDisabled INTEGER NOT NULL,
+          id INTEGER NOT NULL PRIMARY KEY
+        )
+      """)
+      conn.exec(sql"""
+        INSERT INTO "chats_fractional"(
+          chatId, enabled, percentage, premium, banned, blockLinks,
+          blockUsernames, keepSfw, markovDisabled, quotesDisabled,
+          pollsDisabled, id
+        )
+        SELECT
+          chatId, enabled, CAST(percentage AS REAL), premium, banned,
+          blockLinks, blockUsernames, keepSfw, markovDisabled,
+          quotesDisabled, pollsDisabled, id
+        FROM "chats"
+      """)
+      conn.exec(sql"""DROP TABLE "chats"""")
+      conn.exec(sql"""ALTER TABLE "chats_fractional" RENAME TO "chats"""")
+  finally:
+    conn.exec(sql"PRAGMA foreign_keys = ON")
+
 
 const DATA_FOLDER* = "data"
 
@@ -72,6 +116,7 @@ proc initDatabase*(name: string = "markov.db"): DbConn =
   result.inTransaction"ALTER TABLE chats ADD pollsDisabled INTEGER NOT NULL DEFAULT 1"
   result.inTransaction"ALTER TABLE users ADD consented INTEGER NOT NULL DEFAULT 1"
   result.inTransaction"ALTER TABLE sessions ADD learningPaused INTEGER NOT NULL DEFAULT 0"
+  result.migrateFractionalPercentages()
 
 proc getUser*(conn: DbConn, userId: int64): User {.gcsafe.} =
   new result
@@ -139,12 +184,12 @@ proc setDefaultSession*(conn: DbConn, chatId: int64, uuid: string): seq[Session]
       conn.update(session)
     result.add(session)
 
-const DEFAULT_TRIGGER_PERCENTAGE = 30#%
+const DEFAULT_TRIGGER_PERCENTAGE = 30.0#%
 proc addChat*(conn: DbConn, chat: Chat, doNotCreateSession: bool = false): Chat =
   var chat = chat
-  if chat.percentage == 0:
+  if chat.percentage == 0.0:
     chat.percentage = if chat.chatId < 0: DEFAULT_TRIGGER_PERCENTAGE
-      else: 100
+      else: 100.0
   chat.enabled = true # chat.chatId > 0
   conn.insert chat
 

@@ -66,6 +66,14 @@ proc echoError(args: varargs[string]) =
   write(stderr, '\n')
   flushFile(stderr)
 
+proc percentageHit(percentage: float64): bool =
+  percentage >= 100.0 or (percentage > 0.0 and rand(100.0) < percentage)
+
+proc percentageText(percentage: float64): string =
+  result = $percentage
+  if result.endsWith(".0"):
+    result.setLen(result.len - 2)
+
 proc getThread(message: types.Message): int =
   result = -1
   if (message.messageThreadId.isSome and
@@ -484,8 +492,8 @@ proc handleCommand(bot: Telebot, update: Update, command: string, args: seq[stri
     var chat = conn.getOrInsert(database.Chat(chatId: message.chat.id))
     if len(args) == 0:
       discard await bot.sendMessage(message.chat.id,
-        "This command needs an argument. Example: `/percentage 40` (default: `30`)\n" &
-        &"Current percentage: `{chat.percentage}`%",
+        "This command needs an argument. Example: `/percentage 12.5` (default: `30`)\n" &
+        &"Current percentage: `{percentageText(chat.percentage)}`%",
         parseMode = "markdown",
         messageThreadId=threadId)
       return
@@ -501,9 +509,9 @@ proc handleCommand(bot: Telebot, update: Update, command: string, args: seq[stri
       return
 
     try:
-      let percentage = parseInt(args[0].strip(chars = Whitespace + {'%'}))
+      let percentage = parseFloat(args[0].strip(chars = Whitespace + {'%'}))
 
-      if percentage notin 0 .. 100:
+      if not (percentage >= 0.0 and percentage <= 100.0):
         discard await bot.sendMessage(message.chat.id, "Percentage must be a number between 0 and 100", messageThreadId=threadId)
         return
 
@@ -511,7 +519,7 @@ proc handleCommand(bot: Telebot, update: Update, command: string, args: seq[stri
       conn.update(chat)
 
       discard await bot.sendMessage(message.chat.id,
-        &"Percentage has been successfully updated to `{percentage}`%",
+        &"Percentage has been successfully updated to `{percentageText(percentage)}`%",
         parseMode = "markdown",
         messageThreadId=threadId)
     except ValueError:
@@ -1117,7 +1125,7 @@ proc updateHandler(bot: Telebot, update: Update): Future[bool] {.async, gcsafe.}
       if repliedToMarkinim:
         percentage *= 2
 
-      if (rand(1 .. 100) <= percentage or (percentage > 0 and repliedToMarkinim and cachedSession.alwaysReply)) and not isFlood(chatId, rate = 10, seconds = 30):
+      if (percentageHit(percentage) or (percentage > 0.0 and repliedToMarkinim and cachedSession.alwaysReply)) and not isFlood(chatId, rate = 10, seconds = 30):
         # Max 10 messages per chat per 30 seconds
 
         {.cast(gcsafe).}:
@@ -1141,7 +1149,7 @@ proc updateHandler(bot: Telebot, update: Update): Future[bool] {.async, gcsafe.}
             discard await bot.sendPhoto(chat.chatId, "file://" & quotePic)
             discard tryRemoveFile(quotePic)
           else:
-            if repliedToMarkinim or (rand(1 .. 100) <= (percentage div 2) and cachedSession.randomReplies):
+            if repliedToMarkinim or (percentageHit(percentage / 2.0) and cachedSession.randomReplies):
               discard await bot.sendMessage(chatId, text, replyToMessageId = response.messageId, messageThreadId=threadId)
             else:
               discard await bot.sendMessage(chatId, text, messageThreadId=threadId)
